@@ -4,3 +4,4 @@
 PLAN-*.md
 .idea/
 .knot/
+/docs/specs/
