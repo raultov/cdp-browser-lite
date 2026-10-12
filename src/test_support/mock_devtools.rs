@@ -29,7 +29,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{broadcast, oneshot, watch};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,12 +133,35 @@ pub enum MockWsBehavior {
     CloseAfterOneCommand,
 }
 
+type ResponderFn = Arc<dyn Fn(&Value) -> Value + Send + Sync>;
+type OutboundSender = mpsc::UnboundedSender<Message>;
+type ConnectionMap = Arc<Mutex<HashMap<u64, OutboundSender>>>;
+type RespondersMap = Arc<Mutex<HashMap<String, ResponderFn>>>;
+type CommandsList = Arc<Mutex<Vec<RecordedCommand>>>;
+
 pub struct MockDevTools {
     pub http_port: u16,
     pub ws_port: u16,
     connection_count: Arc<AtomicU64>,
     drop_new_tx: Option<broadcast::Sender<()>>,
     shutdown_tx: Option<watch::Sender<bool>>,
+    commands: CommandsList,
+    command_tx: broadcast::Sender<RecordedCommand>,
+    active_connections: ConnectionMap,
+    responders: RespondersMap,
+}
+
+/// A command received by [`MockDevTools`] on a WebSocket connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedCommand {
+    /// The CDP method name, e.g. `"Page.enable"` or `"Target.createTarget"`.
+    pub method: String,
+    /// Parameters passed to the method, or [`Value::Null`] if none were supplied.
+    pub params: Value,
+    /// Flat-session identifier attached to the command, if session-scoped.
+    pub session_id: Option<String>,
+    /// Unique identifier of the WebSocket connection that received the command.
+    pub connection: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -317,6 +340,17 @@ fn dispatch_command(registry: &mut TargetRegistry, method: &str, params: &Value)
     }
 }
 
+fn build_event_message(method: &str, params: Value, session_id: Option<&str>) -> Message {
+    let mut event = json!({
+        "method": method,
+        "params": params,
+    });
+    if let Some(sid) = session_id {
+        event["sessionId"] = json!(sid);
+    }
+    Message::Text(event.to_string().into())
+}
+
 impl MockDevTools {
     pub async fn start(ws_behavior: MockWsBehavior) -> Self {
         Self::start_inner(ws_behavior, None).await
@@ -331,6 +365,13 @@ impl MockDevTools {
 
     async fn start_inner(ws_behavior: MockWsBehavior, http_port: Option<u16>) -> Self {
         let connection_count = Arc::new(AtomicU64::new(0));
+        let next_connection_id = Arc::new(AtomicU64::new(1));
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let (command_tx, _) = broadcast::channel::<RecordedCommand>(256);
+        let active_connections = Arc::new(Mutex::new(HashMap::new()));
+        let responders: Arc<Mutex<HashMap<String, ResponderFn>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let (drop_new_tx, _) = broadcast::channel::<()>(16);
 
@@ -369,6 +410,12 @@ impl MockDevTools {
         let ws_shutdown = shutdown_rx.clone();
         let cnt = Arc::clone(&connection_count);
         let drop_new = drop_new_tx.clone();
+        let ws_next_conn = Arc::clone(&next_connection_id);
+        let ws_registry = Arc::clone(&registry);
+        let ws_commands = Arc::clone(&commands);
+        let ws_command_tx = command_tx.clone();
+        let ws_active_connections = Arc::clone(&active_connections);
+        let ws_responders = Arc::clone(&responders);
         tokio::spawn(async move {
             let mut rx = ws_shutdown;
             loop {
@@ -384,12 +431,26 @@ impl MockDevTools {
                     accept_res = ws_listener.accept() => {
                         if let Ok((stream, _)) = accept_res {
                             let cnt = Arc::clone(&cnt);
-                            let registry = Arc::clone(&registry);
-                            let mut drop_new = drop_new.subscribe();
+                            let conn_id = ws_next_conn.fetch_add(1, Ordering::SeqCst);
+                            let registry = Arc::clone(&ws_registry);
+                            let commands = Arc::clone(&ws_commands);
+                            let command_tx = ws_command_tx.clone();
+                            let active_connections = Arc::clone(&ws_active_connections);
+                            let responders = Arc::clone(&ws_responders);
+                            let drop_new = drop_new.subscribe();
                             let beh = ws_behavior;
                             tokio::spawn(async move {
                                 cnt.fetch_add(1, Ordering::SeqCst);
-                                handle_ws(stream, registry, &mut drop_new, beh).await;
+                                let session = WsSession {
+                                    conn_id,
+                                    registry,
+                                    active_connections,
+                                    commands,
+                                    command_tx,
+                                    responders,
+                                    behavior: beh,
+                                };
+                                handle_ws(stream, session, drop_new).await;
                                 cnt.fetch_sub(1, Ordering::SeqCst);
                             });
                         }
@@ -404,6 +465,10 @@ impl MockDevTools {
             connection_count,
             drop_new_tx: Some(drop_new_tx),
             shutdown_tx: Some(shutdown_tx),
+            commands,
+            command_tx,
+            active_connections,
+            responders,
         }
     }
 
@@ -415,6 +480,113 @@ impl MockDevTools {
         if let Some(ref tx) = self.drop_new_tx {
             let _ = tx.send(());
         }
+    }
+
+    /// Returns all commands received so far in arrival order.
+    pub fn commands(&self) -> Vec<RecordedCommand> {
+        self.commands
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Returns all commands matching `method` received so far in arrival order.
+    pub fn commands_named(&self, method: &str) -> Vec<RecordedCommand> {
+        self.commands
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|c| c.method == method)
+            .cloned()
+            .collect()
+    }
+
+    /// Clears the recorded command history.
+    pub fn clear_commands(&self) {
+        self.commands
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+
+    /// Waits asynchronously until a command with `method` arrives on any WebSocket
+    /// connection, or returns `None` if `timeout` elapses.
+    pub async fn wait_for_command(
+        &self,
+        method: &str,
+        timeout: Duration,
+    ) -> Option<RecordedCommand> {
+        let mut rx = self.command_tx.subscribe();
+        tokio::time::timeout(timeout, async {
+            loop {
+                match rx.recv().await {
+                    Ok(cmd) if cmd.method == method => return Some(cmd),
+                    Ok(_) => continue,
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => return None,
+                }
+            }
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
+    fn send_to_connection(&self, connection: Option<u64>, msg: Message) -> bool {
+        let conns = self
+            .active_connections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(conn_id) = connection {
+            if let Some(sender) = conns.get(&conn_id) {
+                sender.send(msg).is_ok()
+            } else {
+                false
+            }
+        } else {
+            for sender in conns.values() {
+                let _ = sender.send(msg.clone());
+            }
+            true
+        }
+    }
+
+    /// Emits a CDP event to every open WebSocket connection.
+    pub fn emit(&self, method: &str, params: Value, session_id: Option<&str>) {
+        let msg = build_event_message(method, params, session_id);
+        self.send_to_connection(None, msg);
+    }
+
+    /// Emits a CDP event to a specific WebSocket connection by its connection ID.
+    ///
+    /// Returns `true` if the connection was active and the event was queued, `false` otherwise.
+    pub fn emit_on(&self, connection: u64, method: &str, params: Value) -> bool {
+        let msg = build_event_message(method, params, None);
+        self.send_to_connection(Some(connection), msg)
+    }
+
+    /// Overrides the reply of a specific CDP method.
+    ///
+    /// The handler receives a reference to the incoming params `Value` and returns
+    /// a `Value`. If the returned `Value` already contains a `"result"` or `"error"` field,
+    /// it is sent as-is with `"id"` and `"sessionId"` populated. Otherwise, the returned value
+    /// is wrapped as the `"result"` field.
+    pub fn respond_with<F>(&self, method: impl Into<String>, handler: F)
+    where
+        F: Fn(&Value) -> Value + Send + Sync + 'static,
+    {
+        self.responders
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(method.into(), Arc::new(handler));
+    }
+
+    /// Clears any registered method reply overrides.
+    pub fn clear_responders(&self) {
+        self.responders
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
     }
 }
 
@@ -501,18 +673,117 @@ async fn handle_http(mut stream: TcpStream, ws_port: u16) {
     let _ = stream.write_all(resp.as_bytes()).await;
 }
 
-async fn handle_ws(
-    stream: TcpStream,
+struct WsSession {
+    conn_id: u64,
     registry: Arc<Mutex<TargetRegistry>>,
-    drop_new: &mut broadcast::Receiver<()>,
+    active_connections: ConnectionMap,
+    commands: CommandsList,
+    command_tx: broadcast::Sender<RecordedCommand>,
+    responders: RespondersMap,
     behavior: MockWsBehavior,
-) {
-    let ws_stream = match tokio_tungstenite::accept_async(stream).await {
-        Ok(ws) => ws,
-        Err(_) => return,
+}
+
+struct ConnectionGuard {
+    conn_id: u64,
+    connections: ConnectionMap,
+}
+
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        let mut conns = self
+            .connections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        conns.remove(&self.conn_id);
+    }
+}
+
+fn generate_response(session: &WsSession, method: &str, params: &Value, id: Option<u64>) -> Value {
+    let responder = {
+        let resp = session
+            .responders
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        resp.get(method).cloned()
+    };
+    if let Some(responder) = responder {
+        let ret = responder(params);
+        if ret.get("result").is_some() || ret.get("error").is_some() {
+            let mut val = ret;
+            if let Some(id) = id {
+                val["id"] = json!(id);
+            }
+            val
+        } else {
+            json!({
+                "id": id,
+                "result": ret,
+            })
+        }
+    } else {
+        let mut registry = session
+            .registry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        json!({
+            "id": id,
+            "result": dispatch_command(&mut registry, method, params),
+        })
+    }
+}
+
+fn process_incoming_text(session: &WsSession, text: &str) -> Option<Value> {
+    let request: Value = serde_json::from_str(text).ok()?;
+    let id = request.get("id").and_then(Value::as_u64);
+    let method = request.get("method").and_then(Value::as_str).unwrap_or("");
+    let params = request.get("params").cloned().unwrap_or(Value::Null);
+    let session_id = request
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .map(ToString::to_string);
+
+    let recorded = RecordedCommand {
+        method: method.to_string(),
+        params: params.clone(),
+        session_id: session_id.clone(),
+        connection: session.conn_id,
+    };
+    {
+        let mut cmds = session
+            .commands
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cmds.push(recorded.clone());
+    }
+    let _ = session.command_tx.send(recorded);
+
+    let mut response = generate_response(session, method, &params, id);
+    if let Some(sid) = session_id
+        && response.get("sessionId").is_none()
+    {
+        response["sessionId"] = json!(sid);
+    }
+    Some(response)
+}
+
+async fn handle_ws(stream: TcpStream, session: WsSession, mut drop_new: broadcast::Receiver<()>) {
+    let Ok(ws_stream) = tokio_tungstenite::accept_async(stream).await else {
+        return;
     };
 
     let (mut ws_sink, mut ws_stream) = ws_stream.split();
+    let (outbound_tx, mut outbound_rx) = mpsc::unbounded_channel::<Message>();
+    {
+        let mut conns = session
+            .active_connections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        conns.insert(session.conn_id, outbound_tx);
+    }
+    let _guard = ConnectionGuard {
+        conn_id: session.conn_id,
+        connections: Arc::clone(&session.active_connections),
+    };
 
     loop {
         tokio::select! {
@@ -521,47 +792,28 @@ async fn handle_ws(
                 let _ = ws_sink.close().await;
                 break;
             }
+            Some(msg) = outbound_rx.recv() => {
+                if ws_sink.send(msg).await.is_err() {
+                    break;
+                }
+            }
             msg = ws_stream.next() => {
                 match msg {
                     Some(Ok(Message::Text(text))) => {
-                        let request: serde_json::Value = match serde_json::from_str(&text) {
-                            Ok(v) => v,
-                            Err(_) => continue,
+                        let Some(response) = process_incoming_text(&session, &text) else {
+                            continue;
                         };
-
-                        let id = request.get("id").and_then(|v| v.as_u64());
-                        let method = request
-                            .get("method")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
-                        let params = request.get("params").unwrap_or(&Value::Null);
-
-                        let mut response = {
-                            let mut registry = registry.lock().unwrap();
-                            json!({
-                                "id": id,
-                                "result": dispatch_command(&mut registry, method, params),
-                            })
-                        };
-
-                        // CDP echoes the sessionId on responses to session-scoped
-                        // commands, so event routing by session can be tested.
-                        if let Some(session_id) = request.get("sessionId") {
-                            response["sessionId"] = session_id.clone();
-                        }
 
                         let _ = ws_sink
                             .send(Message::Text(response.to_string().into()))
                             .await;
 
-                        if behavior == MockWsBehavior::CloseAfterOneCommand {
+                        if session.behavior == MockWsBehavior::CloseAfterOneCommand {
                             let _ = ws_sink.close().await;
                             break;
                         }
                     }
-                    Some(Ok(Message::Close(_))) => break,
-                    Some(Err(_)) => break,
-                    None => break,
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                     _ => {}
                 }
             }

@@ -139,6 +139,19 @@ HTTP probe behaviour (`KeepAlive`, `CloseAfterResponse`, `KeepAliveThenCloseAfte
 over WebSocket, `connection_count` accounting, and `drop_new_connections` to force a
 server-side socket close for reconnect-path tests.
 
+In addition, `MockDevTools` provides inspection, synchronization, and event emission:
+
+- **Command recording**: Inspect received commands in arrival order using `commands()`,
+  `commands_named(method)`, or reset history with `clear_commands()`. Each command is captured as
+  `RecordedCommand` with `method`, `params`, `session_id`, and `connection`.
+- **Awaiting commands**: `wait_for_command(method, timeout)` resolves asynchronously as soon as a matching
+  command arrives, avoiding arbitrary sleep loops in tests.
+- **Event emission**: Push CDP events (`{"method", "params", "sessionId"?}`) across all open WebSocket
+  connections via `emit(method, params, session_id)` or target a single connection via
+  `emit_on(connection, method, params)`.
+- **Response overrides**: Intercept any CDP method with `respond_with(method, handler)` to return custom results
+  or simulate CDP error payloads. Clear overrides with `clear_responders()`.
+
 ## Troubleshooting
 - **CHROME_PATH**: Set `CHROME_PATH` to specify a custom Chrome executable location.
 - **Docker/Sandbox**: If running in Docker, you may need to add `.no_sandbox(true)` to `BrowserConfigBuilder`.

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Enhanced `MockDevTools` under `test_support` with command recording and event emission:
+  - Recorded incoming commands in arrival order as `RecordedCommand` with method, params, sessionId, and connection ID.
+  - Added `MockDevTools::commands()`, `MockDevTools::commands_named(&str)`, and `MockDevTools::clear_commands()`.
+  - Added async `MockDevTools::wait_for_command(&str, Duration)` to await command arrivals without manual sleep loops.
+  - Added `MockDevTools::emit(&str, Value, Option<&str>)` to push CDP events across all open WebSocket connections and `MockDevTools::emit_on(u64, &str, Value)` for a specific connection.
+  - Added `MockDevTools::respond_with(&str, Fn)` and `MockDevTools::clear_responders()` to customize or fail CDP method replies.
+
 ### Changed
 
 - Neutralized the `BrowserError::ExecutableNotFound` display message by listing searched candidate paths as a comma-separated list and removing the `chrome_path()` Rust method reference in favor of guiding users to the `CHROME_PATH` environment variable. Added rustdoc on the variant and on `discovery::discover_default` documenting programmatic configuration via `BrowserConfigBuilder::chrome_path`.

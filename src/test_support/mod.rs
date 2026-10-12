@@ -27,3 +27,4 @@
 //! ```
 
 pub mod mock_devtools;
+pub use mock_devtools::RecordedCommand;
