@@ -170,6 +170,14 @@ pub(crate) fn discover(env: &dyn EnvProvider, fs: &dyn FsProbe) -> Result<PathBu
     Err(BrowserError::ExecutableNotFound { searched })
 }
 
+/// Discovers the default Chrome or Chromium executable path on the current system.
+///
+/// Searches candidate paths based on the operating system and the `CHROME_PATH`
+/// environment variable.
+///
+/// To configure a specific binary path programmatically instead of relying
+/// on auto-discovery, use
+/// [`BrowserConfigBuilder::chrome_path`](crate::config::BrowserConfigBuilder::chrome_path).
 pub fn discover_default() -> Result<PathBuf, BrowserError> {
     discover(&RealEnvProvider, &RealFsProbe)
 }

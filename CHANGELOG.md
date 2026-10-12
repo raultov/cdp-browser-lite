@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Neutralized the `BrowserError::ExecutableNotFound` display message by listing searched candidate paths as a comma-separated list and removing the `chrome_path()` Rust method reference in favor of guiding users to the `CHROME_PATH` environment variable. Added rustdoc on the variant and on `discovery::discover_default` documenting programmatic configuration via `BrowserConfigBuilder::chrome_path`.
+
 ## [0.4.1] - 2026-10-10
 
 ### Changed

@@ -5,12 +5,33 @@ use std::time::Duration;
 use cdp_lite::error::CdpError;
 use thiserror::Error;
 
+fn format_searched_clause(searched: &[PathBuf]) -> String {
+    if searched.is_empty() {
+        String::new()
+    } else {
+        let list = searched
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(" (searched: {list})")
+    }
+}
+
 #[derive(Error, Debug)]
 pub enum BrowserError {
+    /// Chrome or Chromium executable could not be found at any candidate path.
+    ///
+    /// Programmatic callers can specify a custom binary path using
+    /// [`BrowserConfigBuilder::chrome_path`](crate::config::BrowserConfigBuilder::chrome_path).
     #[error(
-        "Chrome executable not found; searched: {searched:?}. Set CHROME_PATH or use chrome_path()"
+        "Chrome executable not found{}. Set the CHROME_PATH environment variable to the Chrome or Chromium binary.",
+        format_searched_clause(searched)
     )]
-    ExecutableNotFound { searched: Vec<PathBuf> },
+    ExecutableNotFound {
+        /// Candidates probed during discovery, in evaluation order.
+        searched: Vec<PathBuf>,
+    },
 
     #[error("failed to spawn '{path}': {source}")]
     SpawnFailed {
@@ -55,19 +76,64 @@ mod tests {
         format!("{err}")
     }
 
+    /// ERR-01: The message names every searched path and CHROME_PATH, and does not contain chrome_path().
     #[test]
     fn executable_not_found_hint_mentions_chrome_path() {
+        // Given
         let err = BrowserError::ExecutableNotFound {
-            searched: vec![PathBuf::from("/usr/bin/chrome")],
+            searched: vec![
+                PathBuf::from("/usr/bin/google-chrome"),
+                PathBuf::from("/opt/google/chrome/chrome"),
+            ],
         };
+
+        // When
         let msg = display(&err);
+
+        // Then
         assert!(
             msg.contains("CHROME_PATH"),
             "missing CHROME_PATH hint in: {msg}"
         );
         assert!(
-            msg.contains("/usr/bin/chrome"),
-            "missing searched path in: {msg}"
+            msg.contains("/usr/bin/google-chrome, /opt/google/chrome/chrome"),
+            "missing comma-separated searched paths in: {msg}"
+        );
+        assert!(
+            !msg.contains("chrome_path()"),
+            "should not contain Rust API reference chrome_path() in: {msg}"
+        );
+        assert!(
+            !msg.contains("[\""),
+            "should not format searched paths as Debug Vec in: {msg}"
+        );
+    }
+
+    /// ERR-02: With an empty searched list the message still reads well (no [], no dangling "searched:").
+    #[test]
+    fn executable_not_found_empty_searched_reads_well() {
+        // Given
+        let err = BrowserError::ExecutableNotFound { searched: vec![] };
+
+        // When
+        let msg = display(&err);
+
+        // Then
+        assert!(
+            msg.contains("CHROME_PATH"),
+            "missing CHROME_PATH hint in: {msg}"
+        );
+        assert!(
+            !msg.contains("[]"),
+            "should not contain empty brackets [] in: {msg}"
+        );
+        assert!(
+            !msg.contains("searched:"),
+            "should not contain dangling searched: in: {msg}"
+        );
+        assert!(
+            !msg.contains("chrome_path()"),
+            "should not contain Rust API reference chrome_path() in: {msg}"
         );
     }
 
