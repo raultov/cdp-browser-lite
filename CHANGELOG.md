@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-11-08
+
+### Changed
+
+- Bumped `cdp-lite` to 0.3.2. Picks up its fixes for CDP messages over 16 MiB
+  dropping the connection (now accepted up to 256 MiB) and for reply slots
+  leaking when a command future is dropped before Chrome answers.
+
 ## [0.4.2] - 2026-10-12
 
 ### Added
@@ -289,6 +297,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   supported platform, plus an E2E job that installs Chrome and runs the
   ignored tests.
 
+[0.4.3]: https://github.com/raultov/cdp-browser-lite/releases/tag/v0.4.3
+[0.4.2]: https://github.com/raultov/cdp-browser-lite/releases/tag/v0.4.2
 [0.4.1]: https://github.com/raultov/cdp-browser-lite/releases/tag/v0.4.1
 [0.4.0]: https://github.com/raultov/cdp-browser-lite/releases/tag/v0.4.0
 [0.3.5]: https://github.com/raultov/cdp-browser-lite/releases/tag/v0.3.5

@@ -96,7 +96,7 @@ dependencies = [
 
 [[package]]
 name = "cdp-browser-lite"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "cdp-lite",
  "futures-util",
@@ -113,9 +113,9 @@ dependencies = [
 
 [[package]]
 name = "cdp-lite"
-version = "0.3.0"
+version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8a385c1cb889451b0aac6269880848f42c931a0bfb2b0bed5e2d827958976ee8"
+checksum = "4276a36146301a7082840dc6bfb9fb0f30dd312478382bbe249d7a213ea8eacb"
 dependencies = [
  "futures-util",
  "log",
