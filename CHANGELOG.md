@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-04
+
+### Changed
+
+- Bumped `cdp-lite` to 0.3.3. A CDP message holding a lone UTF-16 surrogate
+  escape (a page's string with half of a pair, returned, thrown or logged) no
+  longer drops the connection: it is read with U+FFFD in its place, and a
+  message that still cannot be parsed is skipped instead of ending the
+  connection.
+
 ## [0.4.3] - 2026-11-08
 
 ### Changed
