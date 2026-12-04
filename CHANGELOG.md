@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.5] - 2026-12-04
+
+### Fixed
+
+- The Windows build passes clippy 1.100 (`needless_bool` in the executable
+  check of discovery); no behaviour changes. It failed the CI of v0.4.4,
+  which was tagged and has a GitHub release but was not published to
+  crates.io: 0.4.5 is 0.4.4 with this fix.
+
 ## [0.4.4] - 2026-12-04
 
 ### Changed
