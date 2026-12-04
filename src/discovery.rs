@@ -49,20 +49,23 @@ pub(crate) struct RealFsProbe;
 
 impl RealFsProbe {
     fn is_executable_impl(path: &Path) -> bool {
-        if !path.is_file() {
-            return false;
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::metadata(path)
-                .map(|m| m.permissions().mode() & 0o111 != 0)
-                .unwrap_or(false)
-        }
-        #[cfg(not(unix))]
-        {
-            true
-        }
+        path.is_file() && Self::may_execute(path)
+    }
+
+    /// Whether the file's permissions let it run: an execute bit on Unix.
+    #[cfg(unix)]
+    fn may_execute(path: &Path) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path)
+            .map(|m| m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+
+    /// Whether the file's permissions let it run: Windows has no execute
+    /// bit, so any file may.
+    #[cfg(not(unix))]
+    fn may_execute(_path: &Path) -> bool {
+        true
     }
 
     fn which_impl(binary: &str) -> Option<PathBuf> {
