@@ -348,19 +348,24 @@ mod tests {
             .build()
     }
 
+    // `BrowserConfig` deliberately does not derive `PartialEq`, so the builder
+    // defaults are asserted field by field, in two tests.
     #[test]
-    // Linear field-by-field assertions on the builder defaults; `BrowserConfig`
-    // deliberately does not derive `PartialEq`, so a single `assert_eq!` is not
-    // an option and the assertion count exceeds the (lowered) complexity budget.
-    #[expect(
-        clippy::cognitive_complexity,
-        reason = "Linear field-by-field assertions for defaults"
-    )]
-    fn given_default_builder_when_built_then_defaults_are_correct() {
+    fn given_default_builder_when_built_then_connection_defaults_are_correct() {
         let cfg = BrowserConfig::builder().build();
         assert_eq!(cfg.mode, LaunchMode::Auto);
         assert_eq!(cfg.host, "127.0.0.1");
         assert_eq!(cfg.port, 0);
+        assert_eq!(cfg.connect_timeout, Duration::from_secs(10));
+        assert_eq!(cfg.startup_timeout, Duration::from_secs(10));
+        assert_eq!(cfg.command_timeout, Duration::from_secs(10));
+        assert!(!cfg.keep_alive_on_drop);
+        assert!(!cfg.auto_relaunch);
+    }
+
+    #[test]
+    fn given_default_builder_when_built_then_launch_defaults_are_correct() {
+        let cfg = BrowserConfig::builder().build();
         assert!(!cfg.headless);
         assert!(!cfg.enable_automation);
         assert_eq!(cfg.profile, ProfileMode::Ephemeral);
@@ -369,11 +374,6 @@ mod tests {
         assert!(cfg.extra_args.is_empty());
         assert!(cfg.window_size.is_none());
         assert!(cfg.user_agent.is_none());
-        assert_eq!(cfg.connect_timeout, Duration::from_secs(10));
-        assert_eq!(cfg.startup_timeout, Duration::from_secs(10));
-        assert_eq!(cfg.command_timeout, Duration::from_secs(10));
-        assert!(!cfg.keep_alive_on_drop);
-        assert!(!cfg.auto_relaunch);
         assert!(cfg.no_sandbox.is_none());
         assert!(cfg.env_extra.is_empty());
     }
