@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.6] - 2026-12-24
+
+### Changed
+
+- Bumped `cdp-lite` to 0.3.4. A connection now closes once its last handle is
+  dropped: the `Browser`, and every `CdpClient`, `BrowserClient` and `Tab`
+  taken from it. Its socket and reader task used to stay until the process
+  ended, and an attached Chrome kept its sessions: a page paused by the
+  debugger stayed frozen. An event stream kept after that now ends.
+
 ## [0.4.5] - 2026-12-04
 
 ### Fixed
@@ -316,6 +326,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   supported platform, plus an E2E job that installs Chrome and runs the
   ignored tests.
 
+[0.4.6]: https://github.com/raultov/cdp-browser-lite/releases/tag/v0.4.6
+[0.4.5]: https://github.com/raultov/cdp-browser-lite/releases/tag/v0.4.5
+[0.4.4]: https://github.com/raultov/cdp-browser-lite/releases/tag/v0.4.4
 [0.4.3]: https://github.com/raultov/cdp-browser-lite/releases/tag/v0.4.3
 [0.4.2]: https://github.com/raultov/cdp-browser-lite/releases/tag/v0.4.2
 [0.4.1]: https://github.com/raultov/cdp-browser-lite/releases/tag/v0.4.1
