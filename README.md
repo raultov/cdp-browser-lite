@@ -82,6 +82,8 @@ Notes:
   (`/json/version`), which is a different socket.
 - Dropping a `Tab` neither closes nor detaches it; call `Tab::close` or `Tab::detach`
   explicitly (upstream `cdp-lite` semantics).
+- A connection closes once the `Browser` and every `CdpClient`, `BrowserClient` and `Tab`
+  that share it are dropped. An event stream does not keep it open: it ends with it.
 
 ## Launch Modes
 - `LaunchNew`: Always spawns a new managed browser process.
