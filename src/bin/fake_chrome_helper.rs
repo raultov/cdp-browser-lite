@@ -48,6 +48,25 @@ enum LockKind {
     DanglingSymlink,
 }
 
+/// What a SIGTERM does to the fake: ends it, unless ignored.
+struct Sigterm {
+    ignored: bool,
+    #[cfg(unix)]
+    signal: tokio::signal::unix::Signal,
+}
+
+impl Sigterm {
+    fn listen(ignored: bool) -> std::io::Result<Self> {
+        #[cfg(unix)]
+        use tokio::signal::unix::{SignalKind, signal};
+        Ok(Self {
+            ignored,
+            #[cfg(unix)]
+            signal: signal(SignalKind::terminate())?,
+        })
+    }
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
@@ -100,6 +119,11 @@ async fn serve(args: Vec<String>, ignore_sigterm: bool, lock_kind: LockKind) -> 
         return early;
     }
 
+    // Before the port opens: whoever waits for it may send SIGTERM at once.
+    let Ok(sigterm) = Sigterm::listen(ignore_sigterm) else {
+        return ExitCode::from(4);
+    };
+
     let bind = format!("127.0.0.1:{port}");
     let listener = match tokio::net::TcpListener::bind(&bind).await {
         Ok(l) => l,
@@ -116,7 +140,7 @@ async fn serve(args: Vec<String>, ignore_sigterm: bool, lock_kind: LockKind) -> 
         let _ = fs::write(&file, format!("{actual_port}\n"));
     }
 
-    serve_loop(listener, ignore_sigterm, lock_kind, user_data_dir).await
+    serve_loop(listener, sigterm, lock_kind, user_data_dir).await
 }
 
 /// Checks and creates the `SingletonLock` entry for singleton modes.
@@ -164,22 +188,17 @@ fn setup_singleton_lock(lock_kind: LockKind, user_data_dir: &Option<PathBuf>) ->
 /// Runs the main accept loop after the TCP listener is bound.
 async fn serve_loop(
     listener: tokio::net::TcpListener,
-    ignore_sigterm: bool,
+    mut sigterm: Sigterm,
     lock_kind: LockKind,
     user_data_dir: Option<PathBuf>,
 ) -> ExitCode {
     #[cfg(unix)]
     {
-        let mut sigterm =
-            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-                Ok(s) => s,
-                Err(_) => return ExitCode::from(4),
-            };
         loop {
             tokio::select! {
                 biased;
-                _ = sigterm.recv() => {
-                    if ignore_sigterm {
+                _ = sigterm.signal.recv() => {
+                    if sigterm.ignored {
                         // Swallow SIGTERM so the parent must escalate to SIGKILL.
                     } else {
                         if !matches!(lock_kind, LockKind::None)
@@ -200,7 +219,7 @@ async fn serve_loop(
     }
     #[cfg(not(unix))]
     {
-        let _ = ignore_sigterm;
+        let _ = &mut sigterm.ignored;
         let _ = lock_kind;
         let _ = user_data_dir;
         loop {
