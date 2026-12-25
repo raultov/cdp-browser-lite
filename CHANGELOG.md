@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.7] - 2026-12-25
+
+### Fixed
+
+- `BrowserPool::open` on port 0 no longer drives another program's Chrome. The
+  pool picked a free port and handed it to Chrome, and another process could
+  take it first: Chrome then listened on `[::1]` alone, without failing, and
+  the pool connected to whatever had the port on `127.0.0.1`. Two programs
+  launching browsers at once met it 3 times in 960 launches. Chrome now picks
+  the port as it binds it, and the pool reads it from the profile.
+  `ProfileMode::PersistentPerPort` and `UserDefault` need the port before Chrome
+  starts, and are opened as before.
+- On port 0, the `DevToolsActivePort` file a persistent profile keeps from its
+  last Chrome is removed before the next one starts. Its port was taken for the
+  new Chrome's when another process had it by then.
+
+### Changed
+
+- A browser the pool opened on port 0 gets another port when it is restarted or
+  relaunched, as its ephemeral profile already did. `BrowserEntry::port` is the
+  one it was opened on; `Browser::debug_address` has the current one.
+
 ## [0.4.6] - 2026-12-24
 
 ### Changed

@@ -96,7 +96,7 @@ dependencies = [
 
 [[package]]
 name = "cdp-browser-lite"
-version = "0.4.6"
+version = "0.4.7"
 dependencies = [
  "cdp-lite",
  "futures-util",
