@@ -97,6 +97,15 @@ Notes:
   enabling independent multi-instance `LaunchMode::Auto` scenarios.
 - `UserDefault`: Omits the profile flag, using the system's default Chrome profile.
 
+## Several browsers
+
+`BrowserPool` opens several managed browsers and closes them together. On port 0
+Chrome picks the port as it binds it, so neither another `open` nor another
+program launching browsers can take it first; `Browser::debug_address` tells
+which one it was. `PersistentPerPort` and `UserDefault` need the port before
+Chrome starts: the pool picks a free one, which another program can still take
+until Chrome binds it.
+
 ## Chrome >= 151 compatibility
 
 Chrome >= 151 writes `SingletonLock` as a **dangling symlink** (the symlink target is never

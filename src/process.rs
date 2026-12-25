@@ -182,6 +182,9 @@ pub fn build_args(config: &BrowserConfig, profile: &Profile, port: u16) -> Vec<S
 #[doc(hidden)]
 pub async fn spawn(spec: SpawnSpec<'_>) -> Result<(ChromeProcess, u16), BrowserError> {
     let args = build_args(spec.config, spec.profile, spec.port);
+    if spec.port == 0 {
+        spec.profile.remove_devtools_active_port()?;
+    }
 
     let mut command = tokio::process::Command::new(spec.path);
     command

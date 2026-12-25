@@ -5,11 +5,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::Mutex as TokioMutex;
 
+use crate::config::ProfileMode;
 use crate::ports::{PortAllocator, PortReservation, PortSearch};
 use crate::{Browser, BrowserConfig, BrowserError};
 
-/// How many times an ephemeral open retries with a fresh port after a direct
-/// (non-allocator) binder races the reserved port. Bounded to avoid spinning on
+/// How many times an open on a reserved port retries with a fresh one after a
+/// direct (non-allocator) binder races it. Bounded to avoid spinning on
 /// genuine port exhaustion.
 const EPHEMERAL_OPEN_RETRIES: usize = 5;
 
@@ -25,6 +26,8 @@ impl BrowserId {
 }
 
 /// Snapshot of a browser's resolved runtime metadata, captured at open time.
+/// A browser opened on port 0 that is restarted or relaunched gets another
+/// port: [`Browser::debug_address`] has the current one.
 /// Reading from a pool entry never touches `Browser`'s internal mutex, which
 /// keeps accessors race-free under contention.
 #[derive(Debug, Clone)]
@@ -78,13 +81,17 @@ impl BrowserPool {
     /// Opens a new browser in the pool.
     ///
     /// Port handling:
-    /// - `config.port == 0`: the pool reserves a free port via its internal
-    ///   [`PortAllocator`] (kernel-managed ephemeral range) and passes that
-    ///   port to Chrome, so concurrent `open` calls cannot collide.
+    /// - `config.port == 0`: Chrome picks a free port as it binds it and writes
+    ///   it to its own profile, so neither another `open` nor another process
+    ///   can take it first. With [`ProfileMode::PersistentPerPort`], named after
+    ///   the port, and [`ProfileMode::UserDefault`], whose directory is not
+    ///   known, the pool reserves a free port via its internal
+    ///   [`PortAllocator`] instead: no other `open` can take it, but another
+    ///   process still can, until Chrome binds it.
     /// - `config.port != 0`: the pool rejects `PortConflict` if the port is
     ///   already owned by another entry in this pool.
     ///
-    /// The reservation lives until the entry is closed or the pool is dropped,
+    /// A reservation lives until the entry is closed or the pool is dropped,
     /// preventing another `open` from picking the same port while Chrome binds.
     pub async fn open(&self, config: BrowserConfig) -> Result<BrowserId, BrowserError> {
         config.validate()?;
@@ -93,18 +100,36 @@ impl BrowserPool {
             self.open_ephemeral(config).await?
         } else {
             self.check_port_conflict(config.port).await?;
-            self.open_reserved_port(config).await?
+            self.open_configured(config).await?
         };
         Ok(id)
     }
 
-    /// Opens an ephemeral (`port == 0`) browser, retrying with a fresh
+    /// Opens an ephemeral (`port == 0`) browser.
+    ///
+    /// Chrome picks the port wherever its profile tells which one it was. A
+    /// port picked here can go to another process before Chrome binds it:
+    /// Chrome then listens on `[::1]` alone, without failing, and whatever has
+    /// the port on `127.0.0.1` (the Chrome of another program doing the same)
+    /// was driven in its place.
+    async fn open_ephemeral(&self, config: BrowserConfig) -> Result<BrowserId, BrowserError> {
+        match config.profile {
+            ProfileMode::Ephemeral | ProfileMode::Persistent(_) => {
+                self.open_configured(config).await
+            }
+            ProfileMode::PersistentPerPort { .. } | ProfileMode::UserDefault => {
+                self.open_on_a_free_port(config).await
+            }
+        }
+    }
+
+    /// Opens a browser on a port the pool reserves, retrying with a fresh
     /// reservation on the (rare) race where a process that binds ports without
     /// going through the allocator — e.g. a mock devtools server in tests —
     /// grabs the reserved port between the allocator's probe and Chrome's bind.
     /// The reservation registry is process-wide, so this only fires against
     /// direct `bind(0)` callers, not against other pools.
-    async fn open_ephemeral(&self, config: BrowserConfig) -> Result<BrowserId, BrowserError> {
+    async fn open_on_a_free_port(&self, config: BrowserConfig) -> Result<BrowserId, BrowserError> {
         let mut last_error: Option<BrowserError> = None;
         for _ in 0..=EPHEMERAL_OPEN_RETRIES {
             let mut attempt = config.clone();
@@ -160,8 +185,8 @@ impl BrowserPool {
         Ok(id)
     }
 
-    /// Opens a browser on an explicitly configured (non-zero) port.
-    async fn open_reserved_port(&self, config: BrowserConfig) -> Result<BrowserId, BrowserError> {
+    /// Opens a browser on the port of its configuration, 0 included.
+    async fn open_configured(&self, config: BrowserConfig) -> Result<BrowserId, BrowserError> {
         let browser = Browser::ensure_with_allocator(config, self.inner.allocator.clone()).await?;
         self.register(browser, None).await
     }

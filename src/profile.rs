@@ -82,6 +82,19 @@ impl Profile {
         first_line.trim().parse().ok()
     }
 
+    /// Removes the port file of the profile's last Chrome: the next one writes
+    /// its own, and until then this one names a port that another process may
+    /// have by now, and that would be taken for Chrome's.
+    pub(crate) fn remove_devtools_active_port(&self) -> std::io::Result<()> {
+        let Some(dir) = &self.dir else {
+            return Ok(());
+        };
+        match fs::remove_file(dir.join("DevToolsActivePort")) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+
     pub(crate) fn remove_singleton_lock(&self) {
         if let Some(dir) = &self.dir {
             let path = dir.join("SingletonLock");

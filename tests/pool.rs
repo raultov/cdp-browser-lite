@@ -239,3 +239,88 @@ async fn given_arc_held_by_caller_when_pool_closes_entry_then_process_survives_u
     drop(b);
     tokio::time::sleep(Duration::from_millis(100)).await;
 }
+
+/// Port 0 with `profile`, the fake Chrome writing its arguments to `args_log`.
+fn config_with(profile: ProfileMode, args_log: &std::path::Path) -> BrowserConfig {
+    BrowserConfig::builder()
+        .mode(LaunchMode::LaunchNew)
+        .chrome_path(fake_chrome_path())
+        .port(0)
+        .startup_timeout(Duration::from_secs(5))
+        .env_var("FAKE_CHROME_MODE", FakeMode::Serve.env_value())
+        .env_var("FAKE_CHROME_ARGS_LOG", args_log.to_string_lossy())
+        .profile(profile)
+        .build()
+}
+
+/// The value of `--remote-debugging-port` the fake Chrome was launched with.
+fn port_asked_for(args_log: &std::path::Path) -> u16 {
+    let args = std::fs::read_to_string(args_log).unwrap();
+    let mut asked = args
+        .lines()
+        .filter_map(|arg| arg.strip_prefix("--remote-debugging-port="));
+    asked.next().unwrap().parse().unwrap()
+}
+
+/// A port the pool picks and hands to Chrome can be taken by another process
+/// before Chrome binds it: Chrome then listens on `[::1]` alone, and the pool
+/// drove whatever answered on `127.0.0.1`, another process's Chrome.
+#[tokio::test]
+async fn given_port_zero_when_opening_then_chrome_picks_the_port() {
+    let pool = BrowserPool::new();
+    let dir = tempfile::tempdir().unwrap();
+    let args_log = dir.path().join("args.log");
+
+    for profile in [
+        ProfileMode::Ephemeral,
+        ProfileMode::Persistent(dir.path().join("profile")),
+    ] {
+        let id = pool.open(config_with(profile, &args_log)).await.unwrap();
+
+        assert_eq!(port_asked_for(&args_log), 0);
+        let entry = pool.entry(id).await.unwrap();
+        let written = entry.profile_dir.unwrap().join("DevToolsActivePort");
+        let written = std::fs::read_to_string(written).unwrap();
+        assert_eq!(written.trim(), entry.port.to_string());
+    }
+}
+
+/// A profile named after its port needs the port before Chrome starts.
+#[tokio::test]
+async fn given_profile_per_port_when_opening_on_port_zero_then_its_dir_names_the_port() {
+    let pool = BrowserPool::new();
+    let root = tempfile::tempdir().unwrap();
+    let args_log = root.path().join("args.log");
+    let profile = ProfileMode::PersistentPerPort {
+        root: root.path().to_path_buf(),
+        prefix: "profile-".to_string(),
+    };
+
+    let id = pool.open(config_with(profile, &args_log)).await.unwrap();
+
+    let entry = pool.entry(id).await.unwrap();
+    assert_eq!(port_asked_for(&args_log), entry.port);
+    let named = root.path().join(format!("profile-{}", entry.port));
+    assert_eq!(entry.profile_dir, Some(named));
+}
+
+/// The port file a persistent profile keeps from its last Chrome names a port
+/// another process may have by now.
+#[tokio::test]
+async fn given_port_file_of_an_earlier_chrome_when_launching_then_it_is_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let others = other.local_addr().unwrap().port();
+    let profile = dir.path().join("profile");
+    std::fs::create_dir_all(&profile).unwrap();
+    let file = profile.join("DevToolsActivePort");
+    std::fs::write(file, format!("{others}\n/devtools/browser/earlier\n")).unwrap();
+    let config = config_with(
+        ProfileMode::Persistent(profile),
+        &dir.path().join("args.log"),
+    );
+
+    let browser = cdp_browser_lite::Browser::ensure(config).await.unwrap();
+
+    assert_ne!(browser.debug_address().await.1, others);
+}
