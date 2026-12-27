@@ -24,6 +24,26 @@ fn set_fake_chrome_env(mode: FakeMode, args_log: &std::path::Path) {
     }
 }
 
+/// Kills a process that outlives its browser on purpose, once the test ends
+/// or fails: it stayed on the machine for good, one more per run.
+struct KillOnDrop(u32);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            use nix::sys::signal::{Signal, kill};
+            let _ = kill(nix::unistd::Pid::from_raw(self.0 as i32), Signal::SIGKILL);
+        }
+        #[cfg(windows)]
+        {
+            let _ = std::process::Command::new("taskkill")
+                .args(["/F", "/PID", &self.0.to_string()])
+                .output();
+        }
+    }
+}
+
 #[tokio::test]
 async fn drop_kills_managed_process() {
     let user_data_dir = fresh_user_data_dir("managed");
@@ -40,19 +60,21 @@ async fn drop_kills_managed_process() {
         .build();
 
     let browser = Browser::ensure(cfg).await.expect("launch failed");
-    assert!(browser.is_managed().await);
+    let _process = KillOnDrop(browser.pid().await.expect("a managed process"));
+    let (host, port) = browser.debug_address().await;
+    assert!(std::net::TcpStream::connect((host.as_str(), port)).is_ok());
 
-    // We cannot access PID easily since process is private, but we can verify
-    // profile deletion as a proxy for drop execution.
-    // However, Browser uses Ephemeral profile which puts temp dir in an unknown place.
-    // Oh, ProfileMode::Ephemeral generates tempdir.
-
-    // Actually, let's just make sure it compiles. The FakeMode::Serve process
-    // writes args log so we know it ran.
     drop(browser);
 
-    // Give it time to kill
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    // Its port, not its PID: a killed child is still there until it is reaped.
+    let dead = async {
+        while std::net::TcpStream::connect((host.as_str(), port)).is_ok() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), dead)
+        .await
+        .expect("the process outlived its browser");
 }
 
 #[tokio::test]
@@ -71,6 +93,7 @@ async fn keep_alive_on_drop_respects_process() {
         .build();
 
     let browser = Browser::ensure(cfg).await.expect("launch failed");
+    let _process = KillOnDrop(browser.pid().await.expect("a managed process"));
     assert!(browser.is_managed().await);
 
     let addr = browser.debug_address().await;
