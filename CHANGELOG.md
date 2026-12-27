@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.8] - 2026-12-27
+
+### Changed
+
+- Bumped `cdp-lite` to 0.3.5 (#1):
+  - Replies and events nested 128 to 320 levels of JSON deep are read. A reply
+    that deep used to leave its command to its timeout, and an event was lost
+    without a word: `DOM.getDocument` with `depth: -1` on a page some 60 elements
+    deep was enough. Chrome sends no more than some 300 levels.
+  - A command whose reply still cannot be parsed fails at once with the new
+    `CdpError::UnreadableReply { method, source }`, which was `CdpError::Timeout`.
+    A cached client is kept then, as the connection is alive.
+
 ## [0.4.7] - 2026-12-25
 
 ### Fixed
